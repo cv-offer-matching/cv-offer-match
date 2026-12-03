@@ -1,0 +1,16 @@
+services:
+  api:
+    build: .
+    ports:
+      - "8000:8000"
+    environment:
+      CV_MATCH_DATABASE_URL: sqlite:////app/data/app.db
+      CV_MATCH_UPLOAD_DIR: /app/data/uploads
+      CV_MATCH_AUTO_SEED: "true"
+      CV_MATCH_EMBEDDING_ENABLED: "true"
+    volumes:
+      - cv_match_data:/app/data
+    restart: unless-stopped
+
+volumes:
+  cv_match_data:

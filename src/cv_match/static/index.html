@@ -1,0 +1,131 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>CV–Offer Match</title>
+    <link rel="stylesheet" href="/static/style.css" />
+  </head>
+  <body>
+    <header>
+      <div>
+        <h1>CV–Offer Match</h1>
+        <p class="muted">
+          Explainable NLP matching between a résumé and job offers.
+        </p>
+      </div>
+      <div id="health" class="badges"></div>
+    </header>
+
+    <main>
+      <section class="card">
+        <div class="section-head">
+          <h2>1. Your CV</h2>
+          <span id="resume-state" class="pill">No CV loaded</span>
+        </div>
+        <label class="field">
+          <span>Candidate name (optional)</span>
+          <input id="candidate-name" placeholder="Jane Doe" />
+        </label>
+        <label class="field">
+          <span>Paste the CV text</span>
+          <textarea id="resume-text" rows="7">Data Analyst with 3 years of experience in healthcare. I write SQL queries, clean data with Python and Pandas, and build Power BI dashboards. I have worked on data quality checks and reporting.</textarea>
+        </label>
+        <div class="row">
+          <button id="save-resume" class="primary">Use this CV</button>
+          <label class="file-button">
+            Upload PDF / DOCX / TXT
+            <input id="resume-file" type="file" accept=".pdf,.docx,.txt,.md" />
+          </label>
+        </div>
+        <p id="resume-message" class="message"></p>
+      </section>
+
+      <section class="card">
+        <div class="section-head">
+          <h2>2. Rank offers</h2>
+          <div class="row compact">
+            <select id="method">
+              <option value="hybrid">Hybrid</option>
+              <option value="tfidf">TF-IDF</option>
+              <option value="embedding">Embeddings</option>
+            </select>
+            <button id="rank" class="primary" disabled>Rank offers</button>
+          </div>
+        </div>
+        <div id="results" class="results empty">
+          Load a CV, then rank the offers in the corpus.
+        </div>
+      </section>
+
+      <section class="card">
+        <div class="section-head">
+          <h2>3. Offers in the corpus</h2>
+          <span id="offer-count" class="pill">0 offers</span>
+        </div>
+        <details>
+          <summary>Add an offer</summary>
+          <form id="offer-form" class="form-grid">
+            <label class="field">
+              <span>Title</span>
+              <input id="offer-title" required placeholder="Data Analyst" />
+            </label>
+            <label class="field">
+              <span>Company</span>
+              <input id="offer-company" placeholder="Acme" />
+            </label>
+            <label class="field">
+              <span>Location</span>
+              <input id="offer-location" placeholder="Paris" />
+            </label>
+            <label class="field">
+              <span>Seniority</span>
+              <select id="offer-seniority">
+                <option value="">Unknown</option>
+                <option value="junior">Junior</option>
+                <option value="mid">Mid</option>
+                <option value="senior">Senior</option>
+              </select>
+            </label>
+            <label class="field wide">
+              <span>Description</span>
+              <textarea id="offer-description" rows="4" required placeholder="Responsibilities and requirements..."></textarea>
+            </label>
+            <label class="field wide">
+              <span>Must-have skills (comma separated)</span>
+              <input id="offer-must" placeholder="Python, SQL, dbt" />
+            </label>
+            <div class="row wide">
+              <button class="primary" type="submit">Add offer</button>
+              <span id="offer-message" class="message"></span>
+            </div>
+          </form>
+        </details>
+        <div id="offers" class="offer-list"></div>
+      </section>
+
+      <section class="card">
+        <div class="section-head">
+          <h2>4. Evaluation</h2>
+          <div class="row compact">
+            <select id="eval-dataset">
+              <option value="bundled">Bundled sample</option>
+              <option value="michaelozon/candidate-matching-synthetic">Synthetic dataset</option>
+            </select>
+            <button id="evaluate" class="secondary">Run evaluation</button>
+          </div>
+        </div>
+        <div id="evaluation" class="results empty">
+          Compare TF-IDF, embeddings, and hybrid ranking on a labeled set.
+        </div>
+      </section>
+    </main>
+
+    <footer>
+      <span>CV–Offer Match · 5IASD G2 · Team 16</span>
+      <a href="/docs">OpenAPI docs</a>
+    </footer>
+
+    <script src="/static/app.js"></script>
+  </body>
+</html>

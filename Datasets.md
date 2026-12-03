@@ -1,5 +1,12 @@
 # Datasets — Fiche pratique (CV & Offers matching)
 
+> **Note d'implémentation (2026-12-03) :** le dataset synthétique
+> `michaelozon/candidate-matching-synthetic` est la source principale pour
+> l'évaluation et la démonstration. `job_resume_fit` reste une référence pour le
+> langage réel, mais ses scores ne sont pas utilisés comme vérité terrain. Le
+> projet fournit aussi un petit corpus de démonstration embarqué
+> (`src/cv_match/data/sample_*.json`) pour fonctionner hors ligne.
+
 ## 1. `job_resume_fit`
 
 | Item | Information |
