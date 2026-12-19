@@ -44,6 +44,9 @@ cv_match = ["data/*.json", "static/*"]
 pythonpath = ["src"]
 testpaths = ["tests"]
 addopts = "-q"
+filterwarnings = [
+  "ignore:Pandas requires version .*:UserWarning",
+]
 
 [tool.ruff]
 line-length = 100

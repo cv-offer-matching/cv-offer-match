@@ -436,18 +436,19 @@ Common codes: `VALIDATION_ERROR` (422), `NOT_FOUND` (404),
 
 ### TF-IDF baseline
 
-`services/lexical.py` fits a `TfidfVectorizer` on the candidate offers plus the
-CV, using unigrams and bigrams and a technology-friendly token pattern. It
-returns cosine scores, query terms, and the top overlapping terms per offer.
-The score is deterministic and works fully offline.
+`services/lexical.py` implements TF-IDF directly in Python, without
+scikit-learn. It fits on the candidate offers plus the CV, uses unigrams and
+bigrams with a technology-friendly token pattern, and returns cosine scores,
+query terms, and the top overlapping terms per offer. The score is
+deterministic and works fully offline.
 
 ### Embeddings
 
 `services/semantic.py` lazily loads
 `sentence-transformers/all-MiniLM-L6-v2` when available. If the package or
-model is missing, it falls back to a `HashingVectorizer` with normalized
-vectors. The fallback is deterministic and keeps the API usable offline; it is
-not claimed to be a neural model. `/health` and `/methods` expose
+model is missing, it falls back to a pure-Python hashing vectorizer with
+normalized vectors. The fallback is deterministic and keeps the API usable
+offline; it is not claimed to be a neural model. `/health` and `/methods` expose
 `embedding: ready | lazy | fallback`.
 
 ### Hybrid score
@@ -536,7 +537,7 @@ Current bundled result (8 queries, 12 offers, `k=10`):
 | Method | Recall@10 | MRR | NDCG@10 |
 |---|---:|---:|---:|
 | TF-IDF | 1.000 | 1.000 | 0.943 |
-| Embedding (fallback) | 0.938 | 1.000 | 0.893 |
+| Embedding (fallback) | 0.938 | 1.000 | 0.895 |
 | Hybrid | 0.938 | 1.000 | 0.926 |
 
 These numbers are **not** a generalization claim: the sample is tiny and was
