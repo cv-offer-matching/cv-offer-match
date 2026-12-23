@@ -26,8 +26,12 @@ def test_health_and_seeded_corpus(client):
     assert {method["name"] for method in methods} == {"tfidf", "embedding", "hybrid"}
 
     offers = client.get("/api/v1/offers?limit=100").json()
-    assert offers["total"] == 12
-    assert any(offer["id"] == "o_sample_001" for offer in offers["items"])
+    assert offers["total"] > 0
+    assert any(offer["id"].startswith("J_") for offer in offers["items"])
+
+    resumes = client.get("/api/v1/resumes?limit=100").json()
+    assert resumes["total"] == 24
+    assert any(resume["id"].startswith("R_") for resume in resumes["items"])
 
 
 def test_resume_creation_and_skill_extraction(client):
@@ -152,28 +156,31 @@ def test_match_rank_persists_run_and_explains(client):
     )
     assert response.status_code == 200, response.text
     data = response.json()
-    assert data["total_candidates"] == 12
+    assert data["total_candidates"] > 0
     assert len(data["results"]) == 3
     top = data["results"][0]
-    assert top["offer_id"] == "o_sample_001"
-    assert top["components"]["skill_overlap"] == 0.75
-    assert "Python" in top["shared_skills"]
-    assert "dbt" in top["missing_skills"]
+    assert top["offer_id"].startswith("J_")
+    assert "skill_overlap" in top["components"]
     assert top["explanation"]["summary"]
     assert top["explanation"]["evidence"]
 
     stored = client.get(f"/api/v1/match/runs/{data['run_id']}")
     assert stored.status_code == 200
-    assert stored.json()["results"][0]["offer_id"] == "o_sample_001"
+    assert stored.json()["results"][0]["offer_id"] == top["offer_id"]
 
 
 def test_match_selected_offers_and_compare(client):
     resume = create_resume(client)
+    offer_ids = [
+        offer["id"]
+        for offer in client.get("/api/v1/offers?limit=2").json()["items"]
+    ]
+    assert len(offer_ids) == 2
     selected = client.post(
         "/api/v1/match",
         json={
             "resume_id": resume["id"],
-            "offer_ids": ["o_sample_001", "o_sample_007"],
+            "offer_ids": offer_ids,
             "method": "tfidf",
             "top_k": 2,
             "include_explanation": False,
@@ -187,7 +194,7 @@ def test_match_selected_offers_and_compare(client):
         "/api/v1/match/compare",
         json={
             "resume_id": resume["id"],
-            "offer_id": "o_sample_001",
+            "offer_id": offer_ids[0],
             "methods": ["tfidf", "embedding", "hybrid"],
         },
     )
@@ -197,6 +204,15 @@ def test_match_selected_offers_and_compare(client):
 
 def test_rank_filters(client):
     resume = create_resume(client)
+    offers: list[dict] = []
+    offset = 0
+    while True:
+        page = client.get(f"/api/v1/offers?limit=100&offset={offset}").json()
+        offers.extend(page["items"])
+        offset += len(page["items"])
+        if offset >= page["total"]:
+            break
+    expected = sum(1 for offer in offers if offer["industry"] == "Healthcare")
     response = client.post(
         "/api/v1/match/rank",
         json={
@@ -207,7 +223,8 @@ def test_rank_filters(client):
         },
     )
     assert response.status_code == 200
-    assert response.json()["total_candidates"] == 1
+    assert expected > 0
+    assert response.json()["total_candidates"] == expected
 
 
 def test_preprocess_and_skill_endpoints(client):
@@ -237,10 +254,10 @@ def test_evaluation_run_completes(client):
     response = client.post(
         "/api/v1/evaluation/runs",
         json={
-            "dataset": "bundled",
+            "dataset": "michaelozon/candidate-matching-synthetic",
             "methods": ["tfidf", "embedding", "hybrid"],
             "k": 5,
-            "sample_size": 200,
+            "sample_size": 2,
             "seed": 42,
         },
     )
@@ -248,15 +265,106 @@ def test_evaluation_run_completes(client):
     run_id = response.json()["id"]
 
     run = client.get(f"/api/v1/evaluation/runs/{run_id}").json()
-    assert run["status"] == "completed"
+    assert run["status"] == "completed", run
+    assert run["dataset"] == "michaelozon/candidate-matching-synthetic"
+    assert run["metrics"]["dataset"] == "michaelozon/candidate-matching-synthetic"
+    assert run["metrics"]["evaluation_type"] == "relevance_ranking"
     assert set(run["metrics"]["methods"]) == {"tfidf", "embedding", "hybrid"}
     assert 0.0 <= run["metrics"]["methods"]["hybrid"]["recall_at_k"] <= 1.0
+    assert run["metrics"]["sample_size"] == 2
+    assert run["metrics"]["offers"] > 0
+    assert run["metrics"]["evaluation_mode"] == "role_family"
+    pool = run["metrics"]["candidate_pool"]
+    assert pool["strategy"] == "role_family"
+    assert pool["queries"] == 2
+    assert pool["mean_pool_size"] > 0
+    assert pool["label_status_totals"]["rule_positive"] > 0
+    assert pool["label_status_totals"]["rule_negative"] > 0
+    assert pool["label_status_totals"]["confirmed_negative"] == 0
+    assert run["metrics"]["label_scheme"] == "reconstructed_source_rule"
+    for method in ("tfidf", "embedding", "hybrid"):
+        values = run["metrics"]["methods"][method]
+        for key in (
+            "precision_at_5",
+            "precision_at_10",
+            "recall_at_5",
+            "recall_at_10",
+            "recall_at_20",
+            "mrr_at_10",
+            "ndcg_at_10",
+            "recall_at_k",
+            "mrr",
+            "ndcg_at_k",
+        ):
+            assert key in values
+        assert set(run["metrics"]["methods_by_k"][method]) >= {"5", "10", "20"}
+    assert "random" in run["metrics"]["baselines"]
+    assert run["metrics"]["per_industry"]
+    assert "sampled_match_metrics" in run["metrics"]
 
     listed = client.get("/api/v1/evaluation/runs").json()
     assert listed["total"] >= 1
 
     datasets = client.get("/api/v1/evaluation/datasets").json()["datasets"]
-    assert any(item["name"] == "bundled" and item["loaded"] for item in datasets)
+    assert [item["name"] for item in datasets] == [
+        "michaelozon/candidate-matching-synthetic"
+    ]
+    assert all(item["name"] != "bundled" for item in datasets)
+    assert all(item["name"] != "batuhanmtl/job_resume_fit" for item in datasets)
+    assert datasets[0]["supports_ranking_evaluation"] is True
+    assert datasets[0]["loaded"] is True
+
+
+def test_evaluation_global_pool_strategy_is_deterministic_and_isolated(client):
+    payload = {
+        "dataset": "michaelozon/candidate-matching-synthetic",
+        "methods": ["tfidf"],
+        "k": 10,
+        "sample_size": 1,
+        "seed": 42,
+        "pool_strategy": "global",
+    }
+    first = client.post("/api/v1/evaluation/runs", json=payload)
+    assert first.status_code == 202
+    run_a = client.get(f"/api/v1/evaluation/runs/{first.json()['id']}").json()
+    assert run_a["status"] == "completed", run_a
+    second = client.post("/api/v1/evaluation/runs", json=payload)
+    assert second.status_code == 202
+    run_b = client.get(f"/api/v1/evaluation/runs/{second.json()['id']}").json()
+    assert run_b["status"] == "completed", run_b
+    metrics_a = run_a["metrics"]
+    metrics_b = run_b["metrics"]
+    assert metrics_a["evaluation_mode"] == "global"
+    assert metrics_a["candidate_pool"]["strategy"] == "global"
+    assert metrics_a["candidate_pool"]["mean_pool_size"] == metrics_a["offers"]
+    assert metrics_a["candidate_pool"]["fingerprint"] == metrics_b["candidate_pool"]["fingerprint"]
+    assert metrics_a["methods"] == metrics_b["methods"]
+    assert "random" in metrics_a["baselines"]
+
+
+def test_evaluation_ui_only_offers_michaelozon_dataset(client):
+    page = client.get("/").text
+    match = __import__("re").search(
+        r'<select id="eval-dataset"[^>]*>(.*?)</select>', page, __import__("re").S
+    )
+    assert match is not None
+    options = __import__("re").findall(
+        r'<option value="([^"]+)"[^>]*>(.*?)</option>', match.group(1), __import__("re").S
+    )
+    assert options == [
+        (
+            "michaelozon/candidate-matching-synthetic",
+            "Michaelozon synthetic dataset — 10,000 CVs, 2,500 offers",
+        )
+    ]
+    assert "job_resume_fit" not in page
+    assert "bundled" not in match.group(1).lower()
+    script = client.get("/static/app.js").text
+    assert "resetEvaluationForDataset" in script
+    assert "evaluationRequestId" in script
+    assert 'id="eval-strategy"' in page
+    assert "pool_strategy" in script
+    assert "role_family" in page
 
 
 def test_not_found_errors_use_envelope(client):

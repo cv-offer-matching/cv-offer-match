@@ -12,6 +12,12 @@ def recall_at_k(relevant: set[str], ranked: list[str], k: int) -> float:
     return len(set(ranked[:k]) & relevant) / len(relevant)
 
 
+def precision_at_k(relevant: set[str], ranked: list[str], k: int) -> float:
+    if k <= 0:
+        return 0.0
+    return len(set(ranked[:k]) & relevant) / k
+
+
 def reciprocal_rank(relevant: set[str], ranked: list[str]) -> float:
     for index, item in enumerate(ranked, start=1):
         if item in relevant:
@@ -33,12 +39,13 @@ def evaluate_rankings(
     samples: Iterable[tuple[set[str], list[str]]],
     k: int,
 ) -> dict[str, float]:
-    totals = {"recall_at_k": 0.0, "mrr": 0.0, "ndcg_at_k": 0.0}
+    totals = {"precision_at_k": 0.0, "recall_at_k": 0.0, "mrr": 0.0, "ndcg_at_k": 0.0}
     count = 0
     for relevant, ranked in samples:
         if not relevant:
             continue
         count += 1
+        totals["precision_at_k"] += precision_at_k(relevant, ranked, k)
         totals["recall_at_k"] += recall_at_k(relevant, ranked, k)
         totals["mrr"] += reciprocal_rank(relevant, ranked)
         totals["ndcg_at_k"] += ndcg_at_k(relevant, ranked, k)

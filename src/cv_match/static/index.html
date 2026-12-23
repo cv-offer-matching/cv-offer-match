@@ -109,8 +109,11 @@
           <h2>4. Evaluation</h2>
           <div class="row compact">
             <select id="eval-dataset">
-              <option value="bundled">Bundled sample</option>
-              <option value="michaelozon/candidate-matching-synthetic">Synthetic dataset</option>
+              <option value="michaelozon/candidate-matching-synthetic" selected>Michaelozon synthetic dataset — 10,000 CVs, 2,500 offers</option>
+            </select>
+            <select id="eval-strategy" aria-label="Candidate pool strategy">
+              <option value="role_family" selected>Role-family candidate pool</option>
+              <option value="global">Global pool (stress test)</option>
             </select>
             <button id="evaluate" class="secondary">Run evaluation</button>
           </div>

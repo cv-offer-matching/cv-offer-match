@@ -29,6 +29,8 @@ class SemanticMatcher:
         self._package_available = importlib.util.find_spec("sentence_transformers") is not None
         self._lock = threading.Lock()
         self._n_features = 2**12
+        self._vector_cache: dict[str, object] = {}
+        self._cache_limit = 8192
 
     @property
     def status(self) -> str:
@@ -68,6 +70,9 @@ class SemanticMatcher:
         return features
 
     def _fallback_vector(self, text: str) -> dict[int, float]:
+        cached = self._vector_cache.get(f"hash::{text}")
+        if isinstance(cached, dict):
+            return cached
         counts = Counter(self._fallback_features(text))
         vector: dict[int, float] = {}
         for feature, count in counts.items():
@@ -75,8 +80,13 @@ class SemanticMatcher:
             vector[index] = vector.get(index, 0.0) + float(count)
         norm = math.sqrt(sum(value * value for value in vector.values()))
         if norm == 0:
-            return {}
-        return {index: value / norm for index, value in vector.items()}
+            vector = {}
+        else:
+            vector = {index: value / norm for index, value in vector.items()}
+        if len(self._vector_cache) >= self._cache_limit:
+            self._vector_cache.clear()
+        self._vector_cache[f"hash::{text}"] = vector
+        return vector
 
     def _fallback_score(self, query: str, documents: list[str]) -> list[float]:
         query_vector = self._fallback_vector(query)
@@ -106,13 +116,46 @@ class SemanticMatcher:
 
         import numpy as np  # provided by sentence-transformers
 
-        vectors = self._model.encode(
-            [query, *documents],
-            convert_to_numpy=True,
-            normalize_embeddings=True,
-            show_progress_bar=False,
-        )
-        query_vector = np.asarray(vectors[0], dtype=float)
-        document_vectors = np.asarray(vectors[1:], dtype=float)
-        scores = document_vectors @ query_vector
+        document_vectors: list[object] = []
+        missing_documents: list[str] = []
+        missing_positions: list[int] = []
+        for index, document in enumerate(documents):
+            cached = self._vector_cache.get(f"model::{document}")
+            if cached is None:
+                missing_documents.append(document)
+                missing_positions.append(index)
+                document_vectors.append(None)
+            else:
+                document_vectors.append(cached)
+
+        if missing_documents:
+            if len(self._vector_cache) + len(missing_documents) >= self._cache_limit:
+                self._vector_cache.clear()
+            encoded_documents = self._model.encode(
+                missing_documents,
+                convert_to_numpy=True,
+                normalize_embeddings=True,
+                show_progress_bar=False,
+            )
+            encoded_documents = np.asarray(encoded_documents, dtype=float)
+            for position, document, vector in zip(
+                missing_positions, missing_documents, encoded_documents, strict=True
+            ):
+                vector = np.asarray(vector, dtype=float)
+                self._vector_cache[f"model::{document}"] = vector
+                document_vectors[position] = vector
+
+        query_vector = self._vector_cache.get(f"model::{query}")
+        if query_vector is None:
+            encoded_query = self._model.encode(
+                [query],
+                convert_to_numpy=True,
+                normalize_embeddings=True,
+                show_progress_bar=False,
+            )
+            query_vector = np.asarray(encoded_query[0], dtype=float)
+            self._vector_cache[f"model::{query}"] = query_vector
+
+        matrix = np.vstack(document_vectors)
+        scores = matrix @ query_vector
         return [round(float(max(0.0, min(1.0, value))), 6) for value in scores]

@@ -19,7 +19,7 @@ implementation and to executable evidence.
 | Semantic embeddings compared with TF-IDF | `method="embedding"` and `method="hybrid"`, `POST /api/v1/match/compare` | `services/semantic.py`, `tests/api/test_api.py::test_match_selected_offers_and_compare` |
 | Evaluation with ranking metrics | `POST /api/v1/evaluation/runs`, Recall@K, MRR, NDCG@K | `services/metrics.py`, `services/evaluation.py`, `tests/unit/test_metrics.py` |
 | Demonstration interface | Built-in single-page UI at `/` | `src/cv_match/static/` |
-| Keep human labels, dataset scores, and model scores separate | Evaluation uses explicit relevance sets; dataset scores are not treated as ground truth | `data/eval_relevance.json`, `services/datasets.py` |
+| Keep human labels, dataset scores, and model scores separate | Michaelozon uses its matches split as rule-generated positive labels; dataset scores are not mixed into model inputs | `services/datasets.py`, `services/evaluation.py` |
 
 ## 2. Preprocessing decisions
 
@@ -38,9 +38,9 @@ implementation and to executable evidence.
 | Dataset requirement | Implementation |
 |---|---|
 | Primary corpus `michaelozon/candidate-matching-synthetic` | Loader in `services/datasets.py`, evaluation option `dataset="michaelozon/candidate-matching-synthetic"` |
-| Secondary corpus `batuhanmtl/job_resume_fit` | Documented in `Datasets.md`; metadata exposed by `GET /api/v1/evaluation/datasets` |
-| Reproducible demo without network | Bundled sample corpus in `src/cv_match/data/sample_*.json`, seeded at startup |
-| No mixing of datasets without justification | Bundled demo and synthetic evaluation are separate; `job_resume_fit` is not used for ranking evaluation because it lacks verified human relevance labels |
+| Single dataset | Michaelozon synthetic dataset bundled locally in `src/cv_match/data/michaelozon/` |
+| Reproducible demo without network | Deterministic Michaelozon subset seeded at startup |
+| No mixing of datasets | Michaelozon is the only dataset used for evaluation and seeded matching |
 
 ## 4. Architecture and quality requirements
 
@@ -56,16 +56,13 @@ implementation and to executable evidence.
 
 ## 5. Known gaps and honest limitations
 
-1. **Human annotations are not yet collected.** The bundled relevance set is a
-   small hand-checked demo set, not a scientifically validated benchmark.
+1. **Human annotations are not collected.** Michaelozon labels are
+   rule-generated from skill coverage and sampling, not human judgments.
 2. **The neural embedding model is optional.** If
    `sentence-transformers` is not installed or the model cannot be downloaded,
    the API uses a deterministic hashing fallback and reports
    `embedding: fallback` in `/health` and `/methods`. This keeps the demo
    functional offline but should not be presented as a neural model.
-3. **`job_resume_fit` is not used for evaluation.** Its scores are
-   dataset-generated, not human relevance labels, so using them as ground truth
-   would compare one automated method with another.
 4. **Synthetic positives are rule-generated.** The synthetic dataset's relevant
    pairs come from a skill-overlap rule, so strong metrics partly reflect that
    rule. Human evaluation remains necessary.

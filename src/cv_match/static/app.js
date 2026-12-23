@@ -1,6 +1,7 @@
 const state = {
   resumeId: null,
   methods: [],
+  evaluationRequestId: 0,
 };
 
 const $ = (id) => document.getElementById(id);
@@ -253,27 +254,53 @@ function renderEvaluation(run) {
     return;
   }
   const metrics = run.metrics?.methods || {};
+  const datasetLabel =
+    run.metrics?.dataset_display_name || run.dataset;
+  const datasetLine =
+    datasetLabel && datasetLabel !== run.dataset
+      ? `${datasetLabel} (${run.dataset})`
+      : run.dataset;
   const rows = Object.entries(metrics)
     .map(
       ([method, values]) => `
         <tr>
           <td>${escapeHtml(method)}</td>
+          <td>${values.precision_at_5 == null ? "—" : Number(values.precision_at_5).toFixed(3)}</td>
           <td>${Number(values.recall_at_k).toFixed(3)}</td>
           <td>${Number(values.mrr).toFixed(3)}</td>
           <td>${Number(values.ndcg_at_k).toFixed(3)}</td>
         </tr>`,
     )
     .join("");
+  const pool = run.metrics?.candidate_pool;
+  const poolLine = pool
+    ? ` · pool: ${escapeHtml(pool.strategy)} (mean ${Number(pool.mean_pool_size).toFixed(1)} offers/CV, ${escapeHtml(pool.label_status_totals?.rule_positive ?? 0)} rule-positive / ${escapeHtml(pool.label_status_totals?.rule_negative ?? 0)} rule-negative)`
+    : "";
+  const random = run.metrics?.baselines?.random;
+  const baselineLine = random
+    ? `<p class="muted">Random baseline: Recall@${run.k} ${Number(random.recall_at_k).toFixed(3)} · MRR ${Number(random.mrr).toFixed(3)} · NDCG@${run.k} ${Number(random.ndcg_at_k).toFixed(3)}</p>`
+    : "";
   $("evaluation").className = "results";
   $("evaluation").innerHTML = `
     <table>
-      <thead><tr><th>Method</th><th>Recall@${run.k}</th><th>MRR</th><th>NDCG@${run.k}</th></tr></thead>
+      <thead><tr><th>Method</th><th>Precision@5</th><th>Recall@${run.k}</th><th>MRR</th><th>NDCG@${run.k}</th></tr></thead>
       <tbody>${rows}</tbody>
     </table>
-    <p class="muted">Dataset: ${escapeHtml(run.dataset)} · ${run.sample_size} queries</p>`;
+    <p class="muted">Dataset: ${escapeHtml(datasetLine)} · ${run.sample_size} queries · ${run.metrics?.offers ?? "—"} source offers${poolLine}</p>
+    ${baselineLine}`;
+}
+
+function resetEvaluationForDataset() {
+  state.evaluationRequestId += 1;
+  const select = $("eval-dataset");
+  const label = select.options[select.selectedIndex]?.textContent || select.value;
+  $("evaluation").className = "results empty";
+  $("evaluation").textContent = `Dataset selected: ${label}. Run evaluation to refresh results.`;
 }
 
 async function runEvaluation() {
+  const requestId = ++state.evaluationRequestId;
+  const dataset = $("eval-dataset").value;
   $("evaluate").disabled = true;
   $("evaluation").className = "results empty";
   $("evaluation").textContent = "Starting evaluation…";
@@ -281,26 +308,39 @@ async function runEvaluation() {
     let run = await api("/evaluation/runs", {
       method: "POST",
       body: JSON.stringify({
-        dataset: $("eval-dataset").value,
+        dataset,
         methods: ["tfidf", "embedding", "hybrid"],
         k: 10,
         sample_size: 200,
+        pool_strategy: $("eval-strategy").value,
+        max_offers_per_resume: 100,
       }),
     });
+    if (requestId !== state.evaluationRequestId || $("eval-dataset").value !== dataset) {
+      return;
+    }
     renderEvaluation(run);
-    for (let attempt = 0; attempt < 120; attempt += 1) {
+    for (let attempt = 0; attempt < 300; attempt += 1) {
       if (run.status === "completed" || run.status === "failed") break;
       await new Promise((resolve) => setTimeout(resolve, 1000));
       run = await api(`/evaluation/runs/${run.id}`);
+      if (requestId !== state.evaluationRequestId || $("eval-dataset").value !== dataset) {
+        return;
+      }
       renderEvaluation(run);
     }
     if (run.status === "failed") {
       $("evaluation").innerHTML = `<p class="message error">${escapeHtml(run.error || "Evaluation failed")}</p>`;
     }
   } catch (error) {
+    if (requestId !== state.evaluationRequestId || $("eval-dataset").value !== dataset) {
+      return;
+    }
     $("evaluation").innerHTML = `<p class="message error">${escapeHtml(error.message)}</p>`;
   } finally {
-    $("evaluate").disabled = false;
+    if (requestId === state.evaluationRequestId) {
+      $("evaluate").disabled = false;
+    }
   }
 }
 
@@ -309,6 +349,8 @@ $("resume-file").addEventListener("change", uploadResume);
 $("rank").addEventListener("click", rankOffers);
 $("offer-form").addEventListener("submit", addOffer);
 $("evaluate").addEventListener("click", runEvaluation);
+$("eval-dataset").addEventListener("change", resetEvaluationForDataset);
+$("eval-strategy").addEventListener("change", resetEvaluationForDataset);
 
 loadHealth();
 loadOffers();

@@ -38,7 +38,7 @@ cv-match = "cv_match.cli:main"
 where = ["src"]
 
 [tool.setuptools.package-data]
-cv_match = ["data/*.json", "static/*"]
+cv_match = ["data/*.json", "data/michaelozon/*.parquet", "static/*"]
 
 [tool.pytest.ini_options]
 pythonpath = ["src"]

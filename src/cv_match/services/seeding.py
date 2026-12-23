@@ -1,18 +1,69 @@
-"""Seed the database with the bundled demo corpus."""
+"""Seed the database with a deterministic Michaelozon dataset subset."""
 
 from __future__ import annotations
 
-import json
-from pathlib import Path
+import re
 
-from sqlalchemy import func, select
+from sqlalchemy import delete, func, select
 from sqlalchemy.orm import Session
 
-from cv_match.models import Offer, Resume
+from cv_match.models import (
+    EvaluationRun,
+    MatchResult,
+    MatchRun,
+    Offer,
+    Resume,
+    SeedMetadata,
+)
+from cv_match.services.datasets import DatasetService
 from cv_match.services.preprocessing import Preprocessor
 from cv_match.services.skills import SkillExtractor
 
-DATA_DIR = Path(__file__).resolve().parent.parent / "data"
+SEED_SAMPLE_SIZE = 24
+SEED_RANDOM_STATE = 42
+SEED_VERSION = "michaelozon-subset-24cv-300offers-seed42-v1"
+SEED_METADATA_KEY = "seeded_corpus_version"
+_SEEDED_RESUME_RE = re.compile(r"^(R_\d+|r_sample_.*)$")
+_SEEDED_OFFER_RE = re.compile(r"^(J_\d+|o_sample_.*)$")
+
+
+def _clear_stale_seeded_rows(session: Session) -> None:
+    resume_ids = [
+        row_id
+        for (row_id,) in session.execute(select(Resume.id)).all()
+        if _SEEDED_RESUME_RE.match(row_id)
+    ]
+    offer_ids = [
+        row_id
+        for (row_id,) in session.execute(select(Offer.id)).all()
+        if _SEEDED_OFFER_RE.match(row_id)
+    ]
+    run_ids = (
+        list(
+            session.scalars(
+                select(MatchRun.id).where(MatchRun.resume_id.in_(resume_ids))
+            ).all()
+        )
+        if resume_ids
+        else []
+    )
+    if run_ids or offer_ids:
+        conditions = []
+        if run_ids:
+            conditions.append(MatchResult.run_id.in_(run_ids))
+        if offer_ids:
+            conditions.append(MatchResult.offer_id.in_(offer_ids))
+        # Build an OR condition without importing SQLAlchemy operator noise.
+        for condition in conditions:
+            session.execute(delete(MatchResult).where(condition))
+    if run_ids:
+        session.execute(delete(MatchRun).where(MatchRun.id.in_(run_ids)))
+    if resume_ids:
+        session.execute(delete(Resume).where(Resume.id.in_(resume_ids)))
+    if offer_ids:
+        session.execute(delete(Offer).where(Offer.id.in_(offer_ids)))
+    # Evaluation history refers to the old corpus: clear it when the seed changes.
+    session.execute(delete(EvaluationRun))
 
 
 def seed_database(
@@ -22,57 +73,72 @@ def seed_database(
     *,
     force: bool = False,
 ) -> tuple[int, int]:
-    existing = session.scalar(select(func.count()).select_from(Offer)) or 0
-    if existing and not force:
+    marker = session.get(SeedMetadata, SEED_METADATA_KEY)
+    existing_offers = session.scalar(select(func.count()).select_from(Offer)) or 0
+    if (
+        marker is not None
+        and marker.value == SEED_VERSION
+        and not force
+        and existing_offers > 0
+    ):
         return 0, 0
 
-    offers_raw = json.loads((DATA_DIR / "sample_offers.json").read_text(encoding="utf-8"))
-    resumes_raw = json.loads((DATA_DIR / "sample_resumes.json").read_text(encoding="utf-8"))
+    data = DatasetService(preprocessor).load(
+        "michaelozon/candidate-matching-synthetic",
+        sample_size=SEED_SAMPLE_SIZE,
+        seed=SEED_RANDOM_STATE,
+    )
+
+    # Initial legacy seed, changed seed version, or explicit --force: remove only
+    # previous seeded R_/J_ rows, preserve user-created r_/custom offers, and
+    # replace the seeded corpus with the current deterministic Michaelozon subset.
+    if existing_offers or marker is not None or force:
+        _clear_stale_seeded_rows(session)
 
     offer_count = 0
-    for item in offers_raw:
-        if session.get(Offer, item["id"]) is not None:
+    for document in data.offers:
+        if session.get(Offer, document.id) is not None:
             continue
-        text = item["description"]
         session.add(
             Offer(
-                id=item["id"],
-                title=item["title"],
-                description=text,
-                company=item.get("company"),
-                location=item.get("location"),
-                must_have_skills=skills.canonicalize_list(item.get("must_have_skills", [])),
-                nice_to_have_skills=skills.canonicalize_list(item.get("nice_to_have_skills", [])),
-                cleaned_text=preprocessor.clean_for_matching(text),
-                seniority=item.get("seniority"),
-                min_years_experience=item.get("min_years_experience"),
-                industry=item.get("industry"),
+                id=document.id,
+                title=document.title,
+                description=document.text,
+                company=None,
+                location=document.location,
+                must_have_skills=skills.canonicalize_list(document.must_have_skills),
+                nice_to_have_skills=skills.canonicalize_list(document.nice_to_have_skills),
+                cleaned_text=document.cleaned_text,
+                seniority=document.seniority,
+                min_years_experience=document.min_years_experience,
+                industry=document.industry,
             )
         )
         offer_count += 1
 
     resume_count = 0
-    for item in resumes_raw:
-        if session.get(Resume, item["id"]) is not None:
+    for document in data.resumes:
+        if session.get(Resume, document.id) is not None:
             continue
-        text = item["text"]
-        extracted = [hit.canonical for hit in skills.extract(text, fuzzy=False)]
-        explicit = skills.canonicalize_list(item.get("skills", []))
-        merged = skills.canonicalize_list([*explicit, *extracted])
         session.add(
             Resume(
-                id=item["id"],
-                candidate_name=item.get("candidate_name"),
+                id=document.id,
+                candidate_name=document.title,
                 filename=None,
-                raw_text=text,
-                cleaned_text=preprocessor.clean_for_matching(text),
-                skills=merged,
+                raw_text=document.text,
+                cleaned_text=document.cleaned_text,
+                skills=skills.canonicalize_list(document.skills),
                 warnings=[],
-                years_experience=item.get("years_experience"),
-                seniority=item.get("seniority"),
-                industry=item.get("industry"),
+                years_experience=document.years_experience,
+                seniority=document.seniority,
+                industry=document.industry,
             )
         )
         resume_count += 1
 
+    if marker is None:
+        session.add(SeedMetadata(key=SEED_METADATA_KEY, value=SEED_VERSION))
+    else:
+        marker.value = SEED_VERSION
+    session.flush()
     return resume_count, offer_count

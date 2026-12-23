@@ -1,8 +1,7 @@
-"""Dataset loading for evaluation and demo seeding."""
+"""Dataset loading for evaluation and demo seeding (Michaelozon dataset)."""
 
 from __future__ import annotations
 
-import json
 import random
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -11,11 +10,16 @@ from cv_match.services.documents import OfferDocument, ResumeDocument
 from cv_match.services.preprocessing import Preprocessor
 
 DATA_DIR = Path(__file__).resolve().parent.parent / "data"
-
+MICHAELOZON_DIR = DATA_DIR / "michaelozon"
 SYNTHETIC_BASE = (
     "https://huggingface.co/datasets/michaelozon/candidate-matching-synthetic/resolve/main"
 )
-JOB_RESUME_FIT = "batuhanmtl/job_resume_fit"
+SYNTHETIC_DATASET = "michaelozon/candidate-matching-synthetic"
+SYNTHETIC_ALIASES = {SYNTHETIC_DATASET, "michaelozon", "synthetic"}
+DATASET_DISPLAY_NAMES = {
+    SYNTHETIC_DATASET: "Michaelozon synthetic dataset — 10,000 CVs, 2,500 offers",
+}
+RANKING_METRICS = ("recall_at_k", "precision_at_k", "mrr", "ndcg_at_k")
 
 
 class DatasetUnavailableError(RuntimeError):
@@ -31,48 +35,70 @@ class EvalDataset:
     note: str | None = None
 
 
+def _canonical_dataset_name(name: str) -> str:
+    if name in SYNTHETIC_ALIASES:
+        return SYNTHETIC_DATASET
+    return name
+
+
+def _synthetic_local_files() -> tuple[Path, Path, Path] | None:
+    paths = (
+        MICHAELOZON_DIR / "resumes.parquet",
+        MICHAELOZON_DIR / "jobs.parquet",
+        MICHAELOZON_DIR / "matches.parquet",
+    )
+    return paths if all(path.exists() and path.is_file() for path in paths) else None
+
+
 class DatasetService:
     def __init__(self, preprocessor: Preprocessor) -> None:
         self.preprocessor = preprocessor
 
+    @staticmethod
+    def canonical_name(name: str) -> str:
+        return _canonical_dataset_name(name)
+
+    @staticmethod
+    def display_name(name: str) -> str:
+        return DATASET_DISPLAY_NAMES.get(_canonical_dataset_name(name), name)
+
     def load(self, name: str, sample_size: int = 200, seed: int = 42) -> EvalDataset:
-        if name in {"bundled", "sample", "demo"}:
-            return self._bundled()
-        if name == "michaelozon/candidate-matching-synthetic":
+        canonical = _canonical_dataset_name(name)
+        if canonical == SYNTHETIC_DATASET:
             return self._synthetic(sample_size=sample_size, seed=seed)
-        if name == JOB_RESUME_FIT:
-            raise DatasetUnavailableError(
-                "job_resume_fit has no verified human relevance labels, so it is "
-                "not used for ranking evaluation. Use the bundled set or the "
-                "synthetic dataset."
-            )
-        raise ValueError(f"Unknown evaluation dataset: {name}")
+        raise ValueError(
+            f"Unknown evaluation dataset: {name}. Use {SYNTHETIC_DATASET!r}."
+        )
 
     def list_datasets(self) -> list[dict]:
+        local_synthetic = _synthetic_local_files() is not None
+        synthetic_loaded = local_synthetic or (
+            self._has_module("pandas") and self._has_module("pyarrow")
+        )
         return [
             {
-                "name": "bundled",
-                "resumes": 8,
-                "offers": 12,
-                "pairs": 13,
-                "loaded": True,
-                "note": "Small hand-checked demo set; used by default.",
-            },
-            {
-                "name": "michaelozon/candidate-matching-synthetic",
+                "name": SYNTHETIC_DATASET,
+                "display_name": DATASET_DISPLAY_NAMES[SYNTHETIC_DATASET],
                 "resumes": 10_000,
                 "offers": 2_500,
                 "match_records": 2_500,
                 "pairs": 75_000,
-                "loaded": self._has_module("pandas") and self._has_module("pyarrow"),
-                "note": "Requires pandas and pyarrow; downloaded from Hugging Face.",
-            },
-            {
-                "name": JOB_RESUME_FIT,
-                "pairs": 2_385,
-                "loaded": self._has_module("datasets"),
-                "note": "Real CVs, but no verified human relevance labels for ranking evaluation.",
-            },
+                "loaded": synthetic_loaded,
+                "note": (
+                    "Michaelozon synthetic CV/offer dataset with rule-generated "
+                    "positive labels from the matches split. Sampled per evaluation "
+                    "request (default 200 resumes, up to 300 candidate offers)."
+                    if local_synthetic
+                    else "Requires pandas and pyarrow; downloaded from Hugging Face."
+                ),
+                "supports_ranking_evaluation": True,
+                "supports_current_run_evaluation": False,
+                "relevance_labels": True,
+                "label_scheme": "synthetic_rule_based",
+                "evaluation_types": ["relevance_ranking"],
+                "supported_metrics": list(RANKING_METRICS),
+                "unsupported_metrics": [],
+            }
         ]
 
     @staticmethod
@@ -83,47 +109,6 @@ class DatasetService:
         except ImportError:
             return False
 
-    def _bundled(self) -> EvalDataset:
-        resumes_raw = json.loads((DATA_DIR / "sample_resumes.json").read_text(encoding="utf-8"))
-        offers_raw = json.loads((DATA_DIR / "sample_offers.json").read_text(encoding="utf-8"))
-        relevance_raw = json.loads((DATA_DIR / "eval_relevance.json").read_text(encoding="utf-8"))[
-            "relevance"
-        ]
-
-        resumes = [
-            ResumeDocument(
-                id=item["id"],
-                text=item["text"],
-                cleaned_text=self.preprocessor.clean_for_matching(item["text"]),
-                skills=list(item.get("skills", [])),
-                years_experience=item.get("years_experience"),
-                seniority=item.get("seniority"),
-                industry=item.get("industry"),
-                title=item.get("candidate_name"),
-            )
-            for item in resumes_raw
-        ]
-        offers = [
-            OfferDocument(
-                id=item["id"],
-                title=item["title"],
-                text=item["description"],
-                cleaned_text=self.preprocessor.clean_for_matching(item["description"]),
-                must_have_skills=list(item.get("must_have_skills", [])),
-                nice_to_have_skills=list(item.get("nice_to_have_skills", [])),
-                seniority=item.get("seniority"),
-                min_years_experience=item.get("min_years_experience"),
-                industry=item.get("industry"),
-                location=item.get("location"),
-            )
-            for item in offers_raw
-        ]
-        relevance = {
-            resume_id: {offer_id for offer_id in offer_ids if any(o.id == offer_id for o in offers)}
-            for resume_id, offer_ids in relevance_raw.items()
-        }
-        return EvalDataset("bundled", resumes, offers, relevance)
-
     def _synthetic(self, sample_size: int, seed: int) -> EvalDataset:
         try:
             import pandas as pd
@@ -132,10 +117,24 @@ class DatasetService:
                 "pandas is required for the synthetic dataset. Install the "
                 "'datasets' extra: pip install -e '.[datasets]'."
             ) from exc
+
+        local_files = _synthetic_local_files()
         try:
-            resumes_df = pd.read_parquet(f"{SYNTHETIC_BASE}/resumes/train-00000-of-00001.parquet")
-            jobs_df = pd.read_parquet(f"{SYNTHETIC_BASE}/jobs/train-00000-of-00001.parquet")
-            matches_df = pd.read_parquet(f"{SYNTHETIC_BASE}/matches/train-00000-of-00001.parquet")
+            if local_files is not None:
+                resumes_path, jobs_path, matches_path = local_files
+                resumes_df = pd.read_parquet(resumes_path)
+                jobs_df = pd.read_parquet(jobs_path)
+                matches_df = pd.read_parquet(matches_path)
+            else:
+                resumes_df = pd.read_parquet(
+                    f"{SYNTHETIC_BASE}/resumes/train-00000-of-00001.parquet"
+                )
+                jobs_df = pd.read_parquet(
+                    f"{SYNTHETIC_BASE}/jobs/train-00000-of-00001.parquet"
+                )
+                matches_df = pd.read_parquet(
+                    f"{SYNTHETIC_BASE}/matches/train-00000-of-00001.parquet"
+                )
         except Exception as exc:
             raise DatasetUnavailableError(
                 "Could not download the synthetic dataset. Check network access and "
@@ -212,7 +211,7 @@ class DatasetService:
                 relevance[resume.id] = relevant
 
         return EvalDataset(
-            "michaelozon/candidate-matching-synthetic",
+            SYNTHETIC_DATASET,
             resumes,
             offers,
             relevance,

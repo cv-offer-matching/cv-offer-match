@@ -40,6 +40,8 @@ def _execute_run(container: AppContainer, run_id: str, payload: EvaluationReques
                 k=payload.k,
                 sample_size=payload.sample_size,
                 seed=payload.seed,
+                pool_strategy=payload.pool_strategy,
+                max_offers_per_resume=payload.max_offers_per_resume,
             )
             run.metrics = metrics
             run.status = "completed"

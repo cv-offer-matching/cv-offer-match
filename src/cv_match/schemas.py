@@ -259,11 +259,13 @@ class CompareResponse(BaseModel):
 
 
 class EvaluationRequest(BaseModel):
-    dataset: str = "bundled"
+    dataset: str = "michaelozon/candidate-matching-synthetic"
     methods: list[Method] = Field(default_factory=lambda: ["tfidf", "embedding", "hybrid"])
     k: int = Field(default=10, ge=1, le=100)
     sample_size: int = Field(default=200, ge=1, le=10_000)
     seed: int = 42
+    pool_strategy: Literal["role_family", "global"] = "role_family"
+    max_offers_per_resume: int = Field(default=100, ge=10, le=1000)
 
 
 class EvaluationRunOut(ORMModel):
@@ -290,12 +292,21 @@ class EvaluationRunList(BaseModel):
 
 class DatasetInfo(BaseModel):
     name: str
+    display_name: str | None = None
+    source_file: str | None = None
     resumes: int | None = None
     offers: int | None = None
     pairs: int | None = None
     match_records: int | None = None
     loaded: bool
     note: str | None = None
+    supports_ranking_evaluation: bool = True
+    supports_current_run_evaluation: bool = False
+    relevance_labels: bool = True
+    label_scheme: str | None = None
+    evaluation_types: list[str] = Field(default_factory=list)
+    supported_metrics: list[str] = Field(default_factory=list)
+    unsupported_metrics: list[str] = Field(default_factory=list)
 
 
 class DatasetsResponse(BaseModel):

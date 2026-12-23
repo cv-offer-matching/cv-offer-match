@@ -14,7 +14,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(prog="cv-match")
     subparsers = parser.add_subparsers(dest="command", required=True)
 
-    seed_parser = subparsers.add_parser("seed", help="Seed the bundled demo corpus.")
+    seed_parser = subparsers.add_parser("seed", help="Seed a deterministic Michaelozon dataset subset.")
     seed_parser.add_argument("--force", action="store_true", help="Add missing rows anyway.")
 
     serve_parser = subparsers.add_parser("serve", help="Run the API with uvicorn.")

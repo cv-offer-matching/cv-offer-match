@@ -56,8 +56,8 @@ small built-in web UI.
 - **Explanations:** summary, shared/missing skills, top terms, and evidence
   sentences from both documents.
 - **Persistence:** resumes, offers, match runs/results, and evaluation runs.
-- **Evaluation:** Recall@K, MRR, and NDCG@K on a bundled set or the synthetic
-  Hugging Face dataset.
+- **Evaluation:** Recall@K, MRR, and NDCG@K on the Michaelozon synthetic dataset
+  with its rule-generated positive labels from the `matches` split.
 - **Demo UI:** served at `/` with no frontend build step.
 - **Operations:** OpenAPI docs, standard error envelope, health/method
   endpoints, Docker, Makefile, tests, and Ruff.
@@ -186,7 +186,7 @@ flowchart TD
     SVC --> EVAL["Evaluation<br/>Recall@K / MRR / NDCG"]
     API --> DB["SQLite + SQLAlchemy"]
     API --> FILES["Uploaded files<br/>data/uploads"]
-    EVAL --> DS["Bundled sample or<br/>Hugging Face datasets"]
+    EVAL --> DS["Michaelozon synthetic dataset"]
 ```
 
 ### Layers
@@ -267,16 +267,13 @@ cv-offer-match/
 │       │   ├── semantic.py          # embeddings + offline fallback
 │       │   ├── ranking.py           # scoring + ranking
 │       │   ├── explanations.py      # evidence and summaries
-│       │   ├── datasets.py          # bundled / synthetic loaders
+│       │   ├── datasets.py          # Michaelozon loader
 │       │   ├── metrics.py           # Recall@K, MRR, NDCG@K
 │       │   ├── evaluation.py        # evaluation orchestration
 │       │   ├── seeding.py           # demo corpus seeding
 │       │   └── documents.py         # internal dataclasses
 │       ├── data/
 │       │   ├── skills.json          # 183-skill taxonomy
-│       │   ├── sample_resumes.json
-│       │   ├── sample_offers.json
-│       │   └── eval_relevance.json
 │       └── static/
 │           ├── index.html
 │           ├── app.js
@@ -486,63 +483,51 @@ For each pair, the system produces:
 
 ---
 
-## Datasets and demo corpus
+## Dataset: `michaelozon/candidate-matching-synthetic`
 
-Detailed notes: [`Datasets.md`](Datasets.md).
-
-### Bundled demo corpus (default)
-
-`src/cv_match/data/sample_resumes.json` and `sample_offers.json` contain 8
-résumés and 12 offers across data, software, marketing, HR, ML, project
-management, frontend, finance, security, product, and customer success. They
-are seeded automatically and require no network.
-
-### `michaelozon/candidate-matching-synthetic`
+The project uses only the Michaelozon synthetic dataset.
 
 - 10,000 synthetic résumés, 2,500 offers, 2,500 match records.
 - 75,000 positive pairs after exploding `relevant_resume_ids`.
 - 24 roles, 10 industries, junior/mid/senior levels.
 - MIT license.
-- Evaluation option:
-  `dataset="michaelozon/candidate-matching-synthetic"`.
-- Requires `pip install -e ".[datasets]"` (pandas + pyarrow).
-
-### `batuhanmtl/job_resume_fit`
-
-- 2,385 real CV–offer pairs, 10 columns, Apache 2.0.
-- Useful for realistic language and exploratory skill analysis.
-- **Not used as an evaluation ground truth** because its scores are
-  dataset-generated, not verified human relevance labels.
-- Metadata is exposed by `GET /api/v1/evaluation/datasets`.
-
-### Why the bundled relevance set is small
-
-The bundled set is a hand-checked demo fixture, not a benchmark. It exists so
-the evaluation flow, UI, and tests work without network access. The synthetic
-dataset provides scale, but its positives are also rule-generated. A genuine
-human-annotated subset remains future work.
-
----
+- Local Parquet files are bundled under `src/cv_match/data/michaelozon/`
+  (`resumes.parquet`, `jobs.parquet`, `matches.parquet`) and used when present;
+  otherwise the loader downloads them from Hugging Face.
+- On startup, SQLite is seeded with a deterministic Michaelozon subset
+  (24 résumés and 300 offers, seed 42) for the matching demo. A seed version
+  marker triggers an automatic refresh of legacy seeded rows while preserving
+  user-created rows; interrupted evaluation runs are marked failed on restart.
+- Evaluation uses the reconstructed Michaelozon rule (must-have skill coverage
+  >= 0.60) over **role-family candidate pools** by default. The original
+  sampled `matches` relation is kept as a secondary `sampled_match_metrics`
+  view, because it contains only a sample of rule-eligible pairs. These labels
+  are **synthetic rule labels**, not human judgments.
+- No `job_resume_fit` data or hand-made evaluation labels are used.
 
 ## Evaluation
 
 Metrics are implemented in `services/metrics.py`:
 
-- **Recall@K** — share of relevant offers found in the top K.
-- **MRR** — mean reciprocal rank of the first relevant offer.
-- **NDCG@K** — ranking quality with binary relevance.
+- **Precision@K** — known rule-positive offers in top K divided by K.
+- **Recall@K** — share of rule-positive offers found in top K.
+- **MRR** — mean reciprocal rank of the first rule-positive offer.
+- **NDCG@K** — binary-relevance ranking quality.
+- **Random baseline** — deterministic random ordering on the same pools.
+- **Per-industry breakdown** and per-method `methods_by_k` results.
 
-Current bundled result (8 queries, 12 offers, `k=10`):
+Evaluation strategy:
 
-| Method | Recall@10 | MRR | NDCG@10 |
-|---|---:|---:|---:|
-| TF-IDF | 1.000 | 1.000 | 0.943 |
-| Embedding (fallback) | 0.938 | 1.000 | 0.895 |
-| Hybrid | 0.938 | 1.000 | 0.926 |
-
-These numbers are **not** a generalization claim: the sample is tiny and was
-built alongside the demo corpus. They demonstrate that the evaluation pipeline
-runs end to end.
+- Default candidate pool: **`role_family`** — all offers in the same role family
+  as the CV (plus known matches); average ~145 offers/CV on a 200-CV sample.
+- Optional `pool_strategy: "global"` gives a global stress test over all selected
+  offers.
+- Primary labels reconstruct the source rule (`must_have` skill coverage >= 0.60)
+  so unlisted rule-eligible offers are not wrongly treated as negatives.
+- All methods use identical pools; pool fingerprint, pool sizes, rule-positive /
+  rule-negative counts, sampled-match positives, and label handling are returned.
+- Unjudged/human relevance remains distinct: rule negatives are synthetic
+  proxies, never claimed as human-confirmed negatives.
 
 Run an evaluation:
 
@@ -550,17 +535,20 @@ Run an evaluation:
 curl -X POST http://127.0.0.1:8000/api/v1/evaluation/runs \
   -H "Content-Type: application/json" \
   -d '{
-    "dataset": "bundled",
+    "dataset": "michaelozon/candidate-matching-synthetic",
     "methods": ["tfidf", "embedding", "hybrid"],
     "k": 10,
     "sample_size": 200,
-    "seed": 42
+    "seed": 42,
+    "pool_strategy": "role_family"
   }'
 ```
 
 The endpoint returns `202` with a run ID; poll
 `GET /api/v1/evaluation/runs/{run_id}` until `status` is `completed` or
-`failed`.
+`failed`. The UI Evaluation section lets you choose the dataset and strategy,
+displays Precision@5 / Recall@K / MRR / NDCG@K with pool and random-baseline
+information, and clears stale results when selection changes.
 
 ---
 
@@ -587,7 +575,7 @@ variables or `.env` (see `.env.example`).
 Current verification:
 
 ```text
-32 passed
+36 passed
 Ruff: All checks passed!
 ```
 
@@ -615,13 +603,11 @@ make lint
 
 ## Limitations
 
-- The bundled evaluation set is tiny and not a scientific benchmark.
+- Michaelozon evaluation uses a sampled subset (default 200 resumes, up to 300 offers) and rule-generated labels; no human relevance annotations are included.
 - The neural embedding model is optional; the fallback is lexical hashing, not
   a semantic model.
 - Synthetic relevance labels are rule-generated; human annotation is still
   needed.
-- `job_resume_fit` is not used for ranking evaluation because it lacks verified
-  human relevance labels.
 - The UI is a demo: no authentication, multi-user isolation, or rate limiting.
 - Scanned PDFs require OCR, which is not included.
 - Database migrations use `create_all`; a migration tool should be added before
@@ -641,8 +627,6 @@ make lint
 
 References:
 
-- Resume–Job Fit Dataset:
-  <https://huggingface.co/datasets/batuhanmtl/job_resume_fit>
 - Candidate Matching Synthetic Dataset:
   <https://huggingface.co/datasets/michaelozon/candidate-matching-synthetic>
 - Contextual CV–job matching paper:
