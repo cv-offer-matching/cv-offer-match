@@ -56,8 +56,9 @@ small built-in web UI.
 - **Explanations:** summary, shared/missing skills, top terms, and evidence
   sentences from both documents.
 - **Persistence:** resumes, offers, match runs/results, and evaluation runs.
-- **Evaluation:** Recall@K, MRR, and NDCG@K on the Michaelozon synthetic dataset
-  with its rule-generated positive labels from the `matches` split.
+- **Evaluation:** Precision@K, Recall@K, MRR, and NDCG@K on the Michaelozon
+  synthetic dataset with balanced role-family candidate pools, reconstructed
+  rule labels, a deterministic random baseline, and per-industry breakdowns.
 - **Demo UI:** served at `/` with no frontend build step.
 - **Operations:** OpenAPI docs, standard error envelope, health/method
   endpoints, Docker, Makefile, tests, and Ruff.
@@ -125,8 +126,11 @@ Open:
 - OpenAPI docs: <http://127.0.0.1:8000/docs>
 - Health: <http://127.0.0.1:8000/api/v1/health>
 
-The database is created automatically and seeded with 8 sample résumés and 12
-sample offers on first start (`CV_MATCH_AUTO_SEED=true`).
+The database is created automatically and seeded with a deterministic
+Michaelozon subset (24 résumés and 300 offers, seed 42) on first start
+(`CV_MATCH_AUTO_SEED=true`). A seed-version marker automatically refreshes
+legacy seeded rows while preserving user-created rows; interrupted evaluation
+runs are marked failed on restart.
 
 ### Seed manually
 
@@ -165,7 +169,8 @@ The built-in page at `/` provides:
 3. Rank all offers.
 4. Inspect score components, shared/missing skills, and evidence.
 5. Add offers to the corpus.
-6. Run an evaluation and view Recall@K, MRR, and NDCG@K.
+6. Choose the candidate-pool strategy, run an evaluation, and view Precision@5,
+   Recall@K, MRR, NDCG@K, pool metadata, and random baseline.
 
 It is intentionally dependency-free (plain HTML/CSS/JS) and calls the public
 API only.
@@ -183,7 +188,7 @@ flowchart TD
     SVC --> LEX["TF-IDF baseline"]
     SVC --> SEM["Embeddings<br/>sentence-transformers or fallback"]
     SVC --> RANK["Hybrid ranking<br/>+ explanations"]
-    SVC --> EVAL["Evaluation<br/>Recall@K / MRR / NDCG"]
+    SVC --> EVAL["Evaluation<br/>Precision / Recall / MRR / NDCG"]
     API --> DB["SQLite + SQLAlchemy"]
     API --> FILES["Uploaded files<br/>data/uploads"]
     EVAL --> DS["Michaelozon synthetic dataset"]
@@ -268,12 +273,13 @@ cv-offer-match/
 │       │   ├── ranking.py           # scoring + ranking
 │       │   ├── explanations.py      # evidence and summaries
 │       │   ├── datasets.py          # Michaelozon loader
-│       │   ├── metrics.py           # Recall@K, MRR, NDCG@K
-│       │   ├── evaluation.py        # evaluation orchestration
-│       │   ├── seeding.py           # demo corpus seeding
+│       │   ├── metrics.py           # Precision@K, Recall@K, MRR, NDCG@K
+│       │   ├── evaluation.py        # balanced pools, rule labels, breakdowns
+│       │   ├── seeding.py           # versioned Michaelozon subset seeding
 │       │   └── documents.py         # internal dataclasses
 │       ├── data/
 │       │   ├── skills.json          # 183-skill taxonomy
+│       │   └── michaelozon/         # bundled resumes/jobs/matches Parquet files
 │       └── static/
 │           ├── index.html
 │           ├── app.js
@@ -286,7 +292,8 @@ cv-offer-match/
 │       ├── test_skills.py
 │       ├── test_lexical.py
 │       ├── test_semantic.py
-│       └── test_metrics.py
+│       ├── test_metrics.py
+│       └── test_seed_and_evaluation.py
 ├── data/
 │   └── uploads/                     # runtime uploads (gitignored)
 ├── Media/
@@ -518,12 +525,15 @@ Metrics are implemented in `services/metrics.py`:
 
 Evaluation strategy:
 
-- Default candidate pool: **`role_family`** — all offers in the same role family
-  as the CV (plus known matches); average ~145 offers/CV on a 200-CV sample.
+- Default candidate pool: **`role_family`** — a balanced pool of up to 10
+  rule-positive offers and up to 90 below-threshold distractors (100 offers/CV
+  by default), preferring the CV's role family.
 - Optional `pool_strategy: "global"` gives a global stress test over all selected
   offers.
 - Primary labels reconstruct the source rule (`must_have` skill coverage >= 0.60)
-  so unlisted rule-eligible offers are not wrongly treated as negatives.
+  within the candidate pool, so unlisted rule-eligible offers are not wrongly
+  treated as negatives. The sampled `matches` labels are reported separately.
+- `max_offers_per_resume` (default 100) controls the balanced pool size.
 - All methods use identical pools; pool fingerprint, pool sizes, rule-positive /
   rule-negative counts, sampled-match positives, and label handling are returned.
 - Unjudged/human relevance remains distinct: rule negatives are synthetic
@@ -586,11 +596,13 @@ Coverage includes:
 - skills: aliases, `C++` vs `C#`, shared/missing, fuzzy typo;
 - lexical: identical vs unrelated, empty inputs, technology tokens;
 - semantic: deterministic fallback and bounds;
-- metrics: Recall@K, MRR, NDCG@K;
-- API: health, seeded corpus, resume creation/upload, DOCX, unsupported file,
+- metrics: Precision@K, Recall@K, MRR, NDCG@K, random baseline, candidate pools;
+- API: health, versioned seeded corpus, resume creation/upload, DOCX, unsupported file,
   offer CRUD/import, matching, ranking, run retrieval, comparison, filters,
-  preprocessing, skill extraction, taxonomy, evaluation, error envelopes,
-  cascade deletion.
+  preprocessing, skill extraction, taxonomy, evaluation strategies/metrics,
+  label semantics, error envelopes, cascade deletion;
+- seed refresh: legacy seeded rows removed while custom rows survive, idempotency,
+  and interrupted evaluation recovery.
 
 Run:
 
@@ -603,7 +615,10 @@ make lint
 
 ## Limitations
 
-- Michaelozon evaluation uses a sampled subset (default 200 resumes, up to 300 offers) and rule-generated labels; no human relevance annotations are included.
+- Michaelozon evaluation uses a sampled subset (default 200 resumes) with
+  balanced role-family candidate pools and reconstructed synthetic rule labels;
+  no human relevance annotations are included, so these metrics measure alignment
+  with the dataset rule rather than real recruiter/human judgment.
 - The neural embedding model is optional; the fallback is lexical hashing, not
   a semantic model.
 - Synthetic relevance labels are rule-generated; human annotation is still

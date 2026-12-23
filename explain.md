@@ -290,38 +290,51 @@ A high score with low `skill_overlap` means the CV reads similarly to the offer 
 
 # 4. Evaluation process
 
-Evaluation measures whether the ranking methods actually put relevant offers near the top.
+Evaluation measures whether the ranking methods put rule-positive offers near the top of a controlled candidate pool.
 
-### Datasets
+### Dataset
 
-**Bundled dataset** — used by default:
+The project uses only `michaelozon/candidate-matching-synthetic`:
 
-- 8 CVs
-- 12 offers
-- 13 hand-checked relevant CV–offer pairs
-- Ground truth: a mapping `resume_id → set of relevant offer_ids`
+- 10,000 synthetic CVs, 2,500 offers, 2,500 match records, 75,000 listed pairs.
+- Local Parquet files are bundled under `src/cv_match/data/michaelozon/` and used offline; Hugging Face download is a fallback.
+- Each evaluation samples up to 200 resumes (seed 42), and candidate offers are selected around those resumes.
+- The SQLite demo database is seeded from a deterministic Michaelozon subset: 24 CVs and 300 offers. A seed version marker refreshes old seeded rows while preserving custom rows.
+- No `job_resume_fit` data or hand-made evaluation labels are used.
 
-**Optional synthetic dataset**:
+### Labels and candidate pools
 
-- `michaelozon/candidate-matching-synthetic`
-- 10,000 resumes, 2,500 offers, 2,500 match records, 75,000 pairs
-- Requires pandas, pyarrow, and network access to Hugging Face
+The `matches.relevant_resume_ids` relation is an incomplete sample of rule-eligible pairs (about 30 per job). Treating every unlisted pair as negative made the old metrics misleading.
 
-**`job_resume_fit`** is intentionally not used for ranking evaluation because it has no verified human relevance labels.
+The evaluation therefore:
+
+1. Reconstructs the source rule: an offer is **rule-positive** for a CV when at least 60% of its must-have skills are present in the CV.
+2. Builds a **balanced role-family candidate pool** per CV:
+   - up to 10 rule-positive offers (known matches first);
+   - filled to 100 offers with below-threshold rule-negative distractors, preferring the same role family.
+3. Uses the exact same candidate pools and a shared fingerprint for TF-IDF, embeddings, and hybrid.
+4. Keeps `sampled_match_metrics` separately for the official `matches` relation.
+5. Uses `pool_strategy="global"` as an optional stress test over all selected offers.
+
+Rule-negative candidates are synthetic proxies, **not** human-confirmed negatives; the labels are rule-generated, not human judgments.
 
 ### Procedure
 
-For each method (`tfidf`, `embedding`, `hybrid`):
+For each requested method (`tfidf`, `embedding`, `hybrid`):
 
-1. For every resume that has at least one relevant offer:
-   - Rank all offers with that method.
-   - Keep the top `k`, default `k = 10`.
-   - Disable explanations for speed.
-2. Compare the predicted ranked list against the ground-truth relevant set.
-3. Compute the metrics.
-4. Average the metrics across all evaluated resumes.
+1. Rank each CV's candidate pool with the production `MatchEngine`.
+2. Compute metrics at K = 5, 10, 20 (and the requested K).
+3. Average metrics over CVs with positives.
+4. Compute the deterministic random baseline on the same pools.
+5. Report per-industry results and pool/label metadata.
 
 ### Metrics
+
+**Precision@K**
+
+```text
+Precision@K = |top K ∩ relevant| / K
+```
 
 **Recall@K**
 
@@ -329,29 +342,25 @@ For each method (`tfidf`, `embedding`, `hybrid`):
 Recall@K = |top K ∩ relevant| / |relevant|
 ```
 
-How much of the known relevant set appears in the top K.
-
-**MRR — Mean Reciprocal Rank**
+**MRR@10**
 
 ```text
-MRR = 1 / rank of the first relevant result
+MRR = mean(1 / rank of the first relevant result), within top 10
 ```
 
-If the first relevant offer is rank 1, MRR is `1.0`. If it is rank 4, MRR is `0.25`. If no relevant offer appears in the returned list, MRR is `0`.
+**NDCG@10**
 
-**NDCG@K — Normalized Discounted Cumulative Gain**
-
-Binary relevance version:
+Binary relevance:
 
 ```text
-DCG@K   = sum over positions i of 1 / log2(i + 1), only for relevant hits
-IDCG@K  = same sum for the ideal ranking
-NDCG@K  = DCG@K / IDCG@K
+DCG@K  = sum over positions i of 1 / log2(i + 1), only for relevant hits
+IDCG@K = same sum for the ideal ranking (min(|relevant|, K) hits)
+NDCG@K = DCG@K / IDCG@K
 ```
 
-This rewards relevant offers appearing near the top, not just somewhere in the list.
+A deterministic random baseline is computed on the same pools for comparison.
 
-### How evaluation is exposed
+### API and UI
 
 ```text
 POST /api/v1/evaluation/runs
@@ -360,26 +369,20 @@ GET  /api/v1/evaluation/runs/{run_id}
 GET  /api/v1/evaluation/datasets
 ```
 
-The POST returns `202 Accepted` with a queued run. A FastAPI `BackgroundTask` executes it and updates:
+The POST returns `202 Accepted` with a queued run. A FastAPI `BackgroundTask` executes it and saves status, metrics JSON, error, and timestamps in SQLite. Interrupted runs are marked failed on server restart.
 
-- `queued`
-- `running`
-- `completed` or `failed`
-- metrics JSON
-- error message
-- start/finish timestamps
+The UI lets the user select the evaluation strategy (`role_family` or `global`), sends the selected dataset and strategy, and displays Precision@5, Recall@K, MRR, NDCG@K, candidate-pool metadata, and the random baseline. Switching selection clears stale results.
 
-The evaluation uses the **same `MatchEngine`** as production matching, so the metrics measure the real ranking logic.
+Example on 200 CVs with `role_family` pools and the hashing embedding fallback:
 
-### Current bundled results
+| Method | Precision@5 | Recall@10 | MRR@10 | NDCG@10 |
+|---|---:|---:|---:|---:|
+| TF-IDF | 0.611 | 0.511 | 0.838 | 0.563 |
+| Embedding | 0.591 | 0.462 | 0.872 | 0.532 |
+| Hybrid | 0.995 | 0.880 | 1.000 | 0.919 |
+| Random baseline | 0.10 | 0.094 | 0.212 | 0.091 |
 
-| Method             | Recall@10 | MRR   | NDCG@10 |
-| ------------------ | ---------:| -----:| -------:|
-| TF-IDF             | 1.000     | 1.000 | 0.943   |
-| Embedding fallback | 0.938     | 1.000 | 0.895   |
-| Hybrid             | 0.938     | 1.000 | 0.926   |
-
-These numbers come from a tiny curated demo set. They are useful for checking that the pipeline works, not for claiming state-of-the-art performance.
+These numbers evaluate alignment with the synthetic rule labels, not real-world human relevance.
 
 ---
 
@@ -404,7 +407,7 @@ These numbers come from a tiny curated demo set. They are useful for checking th
 | Metadata inference        | Regex + keyword rules                                                | Years of experience, seniority                             |
 | Ranking                   | Weighted hybrid scoring, component renormalization                   | Final relevance score                                      |
 | Explainability            | Keyword overlap, best-sentence selection, top TF-IDF terms           | Human-readable reasons                                     |
-| Evaluation                | Recall@K, MRR, NDCG@K                                                | Ranking quality measurement                                |
+| Evaluation                | Precision@K, Recall@K, MRR, NDCG@K, random baseline, role-family pools | Ranking quality measurement under synthetic rule labels    |
 | Background jobs           | FastAPI `BackgroundTasks`                                            | Async evaluation runs                                      |
 | Testing                   | pytest, httpx/TestClient                                             | API and unit tests                                         |
 | Code quality              | Ruff                                                                 | Linting and formatting                                     |
